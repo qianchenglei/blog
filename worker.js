@@ -22,10 +22,10 @@ const SESSION_HOURS = 12;
 
 /* ---------- 小工具 ---------- */
 const json = (data, status = 200, extra = {}) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
-  });
+    new Response(JSON.stringify(data), {
+      status,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+    });
 
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
 
@@ -141,15 +141,15 @@ async function commitChanges(env, message, changes) {
   for (const c of changes) {
     if (c.delete) { tree.push({ path: c.path, mode: "100644", type: "blob", sha: null }); continue; }
     const blob = await gh(env, `/repos/${repo}/git/blobs`,
-      { method: "POST", body: JSON.stringify({ content: utf8ToB64(c.content), encoding: "base64" }) });
+        { method: "POST", body: JSON.stringify({ content: utf8ToB64(c.content), encoding: "base64" }) });
     tree.push({ path: c.path, mode: "100644", type: "blob", sha: blob.sha });
   }
   const newTree = await gh(env, `/repos/${repo}/git/trees`,
-    { method: "POST", body: JSON.stringify({ base_tree: headCommit.tree.sha, tree }) });
+      { method: "POST", body: JSON.stringify({ base_tree: headCommit.tree.sha, tree }) });
   const newCommit = await gh(env, `/repos/${repo}/git/commits`,
-    { method: "POST", body: JSON.stringify({ message, tree: newTree.sha, parents: [headSha] }) });
+      { method: "POST", body: JSON.stringify({ message, tree: newTree.sha, parents: [headSha] }) });
   await gh(env, `/repos/${repo}/git/refs/heads/${ghBranch(env)}`,
-    { method: "PATCH", body: JSON.stringify({ sha: newCommit.sha }) });
+      { method: "PATCH", body: JSON.stringify({ sha: newCommit.sha }) });
   return newCommit.sha;
 }
 
@@ -177,7 +177,7 @@ function buildEntry(b) {
   if (!title) bad("标题不能为空");
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || "")) ? b.date : new Date().toISOString().slice(0, 10);
   const tags = (Array.isArray(b.tags) ? b.tags : [])
-    .map(t => String(t).trim().slice(0, 30)).filter(Boolean).slice(0, 10);
+      .map(t => String(t).trim().slice(0, 30)).filter(Boolean).slice(0, 10);
   const summary = String(b.summary || "").trim().slice(0, 300);
   const content = String(b.content || "").replace(/\r\n/g, "\n");
   if (content.length > 200000) bad("正文太长（超过 20 万字符）");
@@ -223,7 +223,7 @@ async function handleSave(env, request) {
   changes.push({ path: "posts.json", content: JSON.stringify(list, null, 2) + "\n" });
 
   const commit = await commitChanges(env,
-    idx >= 0 ? `admin: 更新文章《${title}》` : `admin: 发布新文章《${title}》`, changes);
+      idx >= 0 ? `admin: 更新文章《${title}》` : `admin: 发布新文章《${title}》`, changes);
   return json({ ok: true, commit, list });
 }
 
@@ -316,8 +316,8 @@ async function handleStatus(env) {
       const kind = (env.CF_DEPLOY_KIND || "worker").toLowerCase();
       const project = env.CF_PROJECT || "blog";
       const p = kind === "pages"
-        ? `/accounts/${account}/pages/projects/${project}/deployments?per_page=5`
-        : `/accounts/${account}/workers/scripts/${project}/deployments?per_page=5`;
+          ? `/accounts/${account}/pages/projects/${project}/deployments?per_page=5`
+          : `/accounts/${account}/workers/scripts/${project}/deployments?per_page=5`;
       const res = await fetch("https://api.cloudflare.com/client/v4" + p, {
         headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, "content-type": "application/json" },
       });
@@ -327,7 +327,7 @@ async function handleStatus(env) {
         cf = { configured: true, ok: false, status: res.status, error: typeof errMsg === "string" ? errMsg : JSON.stringify(errMsg) };
       } else {
         let list = Array.isArray(body.result) ? body.result
-          : (body.result && Array.isArray(body.result.deployments) ? body.result.deployments : null);
+            : (body.result && Array.isArray(body.result.deployments) ? body.result.deployments : null);
         cf = {
           configured: true, ok: true, kind, project,
           latest: (list || []).map(d => ({
@@ -385,6 +385,62 @@ const CLEAN_URLS = {
   "/index": "/index.html",
 };
 
+
+/* ---------- SEO：sitemap + 文章静态页（/p/<file 去 .md>） ---------- */
+const SITE = "https://qianchenglei.xyz";
+const esc = s => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const slugOf = file => String(file).replace(/\.md$/, "");
+const postUrl = file => SITE + "/p/" + slugOf(file).split("/").map(encodeURIComponent).join("/");
+
+async function loadPosts(env, request) {
+  const res = await env.ASSETS.fetch(new Request(new URL("/posts.json", request.url)));
+  if (!res.ok) return [];
+  try { const list = await res.json(); return Array.isArray(list) ? list : []; } catch { return []; }
+}
+
+async function handleSitemap(request, env) {
+  const posts = await loadPosts(env, request);
+  const urls = [`<url><loc>${SITE}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>`]
+      .concat(posts.filter(p => p && p.file).map(p =>
+          `<url><loc>${esc(postUrl(p.file))}</loc>${p.date ? `<lastmod>${esc(p.date)}</lastmod>` : ""}<changefreq>monthly</changefreq><priority>0.8</priority></url>`));
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`;
+  return new Response(xml, { headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" } });
+}
+
+function mdToHtml(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  const out = []; let inCode = false, code = [];
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      if (inCode) { out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); code = []; inCode = false; }
+      else inCode = true;
+      continue;
+    }
+    if (inCode) { code.push(line); continue; }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { const n = Math.min(h[1].length + 1, 4); out.push(`<h${n}>${esc(h[2])}</h${n}>`); continue; }
+    const t = line.trim();
+    if (!t) continue;
+    out.push(`<p>${esc(t.replace(/^[-*+]\s+/, "").replace(/\*\*/g, "").replace(/`/g, ""))}</p>`);
+  }
+  if (inCode && code.length) out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+  return out.join("\n");
+}
+
+async function handleSeoPost(request, env, pathname) {
+  const slug = pathname.slice(3).split("/").map(decodeURIComponent).join("/");
+  const posts = await loadPosts(env, request);
+  const post = posts.find(p => p && slugOf(p.file) === slug);
+  if (!post) return new Response("Not Found", { status: 404 });
+  let md = "";
+  const mdRes = await env.ASSETS.fetch(new Request(new URL("/posts/" + encPath(post.file), request.url)));
+  if (mdRes.ok) md = await mdRes.text();
+  const title = esc(post.title), desc = esc(post.summary || post.title), canonical = esc(postUrl(post.file));
+  const interactive = "/post#p=" + encodeURIComponent(post.file);
+  const html = `<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="UTF-8">\n<meta name="viewport" content="width=device-width, initial-scale=1.0">\n<title>${title}｜我命由我不由天</title>\n<meta name="description" content="${desc}">\n<meta name="keywords" content="${esc((post.tags || []).join(","))}">\n<link rel="canonical" href="${canonical}">\n<meta property="og:type" content="article">\n<meta property="og:title" content="${title}">\n<meta property="og:description" content="${desc}">\n<meta property="og:url" content="${canonical}">\n<link rel="stylesheet" href="/assets/style.css">\n</head>\n<body>\n<main><div class="wrap">\n<p><a href="/">← 我命由我不由天 · 自考 × 考研学习笔记</a></p>\n<article class="post-body">\n<header class="post-header"><h1>${title}</h1><div class="post-meta"><time>${esc(post.date)}</time>${(post.tags || []).map(t => ` <span>${esc(t)}</span>`).join("")}</div></header>\n${mdToHtml(md)}\n<p><a href="${interactive}">在站内阅读（交互版）→</a></p>\n</article>\n</div></main>\n</body>\n</html>`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=3600" } });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -392,6 +448,8 @@ export default {
     if (pathname === "/api" || pathname.startsWith("/api/")) {
       return handleApi(request, env);
     }
+    if (pathname === "/sitemap.xml") return handleSitemap(request, env);
+    if (pathname.startsWith("/p/")) return handleSeoPost(request, env, pathname);
     const target = CLEAN_URLS[pathname];
     if (target) {
       url.pathname = target;
